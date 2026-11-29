@@ -34,6 +34,7 @@ export function Player({ robot, audioSession, reconnectStartTime, onConnectionCh
   const [stats, setStats] = useState<StreamStats | null>(null);
   const session = useSession();
   const hasOpened = useRef(false);
+  const [audioRestartCount, setAudioRestartCount] = useState(0);
   const display = usePublisher(org ? controlKey(org, robot, "json/display") : "", {
     reliability: Reliability.RELIABLE,
   });
@@ -54,6 +55,14 @@ export function Player({ robot, audioSession, reconnectStartTime, onConnectionCh
     return () => clearInterval(interval);
   }, [session]);
 
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") setAudioRestartCount((count) => count + 1);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+
   useInputCapture(org, robot);
   useSubscription(org ? rumbleKey(org, robot) : "", (sample) => {
     playRumble(decodeRumbleMessage(sample.payload().toBytes()));
@@ -71,10 +80,10 @@ export function Player({ robot, audioSession, reconnectStartTime, onConnectionCh
       />
       {audioSession ? (
         <AdamoProvider session={audioSession} org={org}>
-          <AudioStream robot={robot} track="audio" />
+          <AudioStream key={audioRestartCount} robot={robot} track="audio" />
         </AdamoProvider>
       ) : (
-        <AudioStream robot={robot} track="audio" />
+        <AudioStream key={audioRestartCount} robot={robot} track="audio" />
       )}
       {org &&
         GAMEPAD_INDICES.map((index) => (
