@@ -187,7 +187,7 @@ In the player, pick Adamo relay and enter the host's name (`--name`, `cloud-gami
 ## Tips
 
 - **Older GPUs and iPhones:** `--codec h264` works on far more hardware than AV1.
-- **Stutter on iPhone:** turn off AirDrop (Control Center, AirDrop, Receiving Off) and Handoff (Settings, General, AirPlay & Continuity). While they are on, the iPhone's Wi-Fi leaves your network for about 100 ms roughly once a second, which freezes the video.
+- **Stutter on iPhone or Mac:** turn off AirDrop and Handoff. On iPhone, set Control Center, AirDrop to Receiving Off and turn off Handoff in Settings, General, AirPlay & Continuity. On Mac, set Control Center, AirDrop to No One and turn off Handoff in System Settings, General, AirDrop & Handoff. While they are on, the device's Wi-Fi leaves your network for about 100 ms roughly once a second, which freezes the video.
 - **High or jumpy latency:** try `--experimental false`, which turns off the SDK's experimental BBRv3 congestion control.
 - **Stuttering mouse-look:** a 125 Hz mouse sends two or three reports per frame, so the host smooths motion over 8 ms by default. With a 500 Hz or faster gaming mouse, `--mouse-smoothing-ms 0` sends every report as it arrives, with no added latency.
 - **Changing screens:** reconnecting from the same screen keeps the game running. A player with a different screen size restarts gamescope at the new size, which closes the game.
