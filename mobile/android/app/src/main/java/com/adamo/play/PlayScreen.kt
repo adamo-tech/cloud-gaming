@@ -54,6 +54,8 @@ fun PlayScreen(stream: GameStream, gamepads: Gamepads, tabletopFold: Rect?, onEx
     val showsMetrics by gamepads.showsMetrics
     val framesPerSecond by stream.framesPerSecond
     val latencyMs by stream.latencyMs
+    val isActive by stream.isActive
+    val hasPlayed by stream.hasPlayed
     var showsTouchControls by remember { mutableStateOf(true) }
     var isMenuOpen by remember { mutableStateOf(false) }
     var showsHint by remember { mutableStateOf(true) }
@@ -73,7 +75,7 @@ fun PlayScreen(stream: GameStream, gamepads: Gamepads, tabletopFold: Rect?, onEx
             )
         }
         Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onLongPress = { isMenuOpen = true }) })
-        if (showsTouchControls && !isMenuOpen) {
+        if (showsTouchControls && !isMenuOpen && isActive == true) {
             if (foldEdges != null) TouchController(gamepads, Modifier.padding(top = foldEdges.second), isStacked = true) else TouchController(gamepads)
         }
         AnimatedVisibility(showsHint, Modifier.align(Alignment.TopCenter).padding(top = 12.dp), exit = fadeOut(tween(600))) {
@@ -103,6 +105,10 @@ fun PlayScreen(stream: GameStream, gamepads: Gamepads, tabletopFold: Rect?, onEx
                 onResume = { isMenuOpen = false },
                 onExit = onExit,
             )
+        }
+        if (isActive == false) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)))
+            PlayerCard(hasPlayed, stream::takeOver, onExit)
         }
         error?.let { ErrorCard(it, onExit) }
     }
@@ -169,6 +175,21 @@ private fun Setting(title: String, detail: String, isOn: Boolean, onChange: (Boo
                 uncheckedBorderColor = Color.Transparent,
             ),
         )
+    }
+}
+
+@Composable
+private fun PlayerCard(hasPlayed: Boolean, onTakeOver: () -> Unit, onExit: () -> Unit) {
+    Column(
+        Modifier.width(380.dp).glass(RoundedCornerShape(22.dp)).pointerInput(Unit) {}.padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(if (hasPlayed) "Someone else took control" else "Someone is already playing", style = displayStyle(24.sp))
+        Text(if (hasPlayed) "Your stream stopped because another player took over." else "Close the other player, or take over to play here.", color = Palette.muted, fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FilledButton(onExit, Modifier.weight(1f), containerColor = Color.White.copy(alpha = 0.1f), contentColor = Palette.foreground) { Text("Back") }
+            FilledButton(onTakeOver, Modifier.weight(1f)) { Text("Take over") }
+        }
     }
 }
 

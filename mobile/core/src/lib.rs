@@ -2,7 +2,8 @@ mod av1;
 mod bits;
 mod h264;
 
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use adamo::video_receive_session::AccessUnitReceiver;
@@ -49,6 +50,8 @@ pub fn h264_length_prefixed(access_unit: Vec<u8>) -> Vec<u8> {
 const VIDEO_TRACK: &str = "screen";
 const AUDIO_TRACK: &str = "audio";
 
+static PLAYER_ID: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
 pub enum PlayError {
@@ -93,6 +96,9 @@ pub struct Connection {
     video: Mutex<AccessUnitReceiver>,
     audio: AudioReceiver,
     rumbles: Subscriber<'static>,
+    players: Subscriber<'static>,
+    display: String,
+    is_active: AtomicBool,
 }
 
 #[uniffi::export]
@@ -132,6 +138,9 @@ impl Connection {
                 message: "The gaming PC stopped responding.".to_owned(),
             });
         }
+        if !self.is_active.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         Ok(access_unit.map(|access_unit| VideoFrame {
             data: access_unit.payload,
             is_keyframe: access_unit.keyframe,
@@ -145,7 +154,7 @@ impl Connection {
 
     pub fn receive_audio(&self, timeout_ms: u32) -> Result<Option<AudioFrame>, PlayError> {
         let frame = self.audio.recv(milliseconds(timeout_ms))?;
-        Ok(frame.map(|frame| AudioFrame {
+        Ok(frame.filter(|_| self.is_active.load(Ordering::Relaxed)).map(|frame| AudioFrame {
             pcm_bytes: frame
                 .samples
                 .iter()
@@ -162,6 +171,9 @@ impl Connection {
             Err(adamo::Error::Timeout) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        if !self.is_active.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let rumble: Rumble =
             serde_json::from_slice(&sample.payload).map_err(|error| PlayError::Failed {
                 message: error.to_string(),
@@ -180,6 +192,9 @@ impl Connection {
         axes: Vec<f64>,
         buttons: Vec<i32>,
     ) -> Result<(), PlayError> {
+        if !self.is_active.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let payload = Joy {
             axes,
             buttons,
@@ -196,6 +211,37 @@ impl Connection {
             &payload,
             options,
         )?)
+    }
+
+    pub fn send_heartbeat(&self, is_takeover: bool) -> Result<(), PlayError> {
+        let heartbeat = serde_json::json!({"id": *PLAYER_ID, "takeover": is_takeover});
+        self.session.put(
+            &format!("{}/control/json/player", self.robot),
+            heartbeat.to_string().as_bytes(),
+            PublishOptions::default(),
+        )?;
+        if self.is_active.load(Ordering::Relaxed) {
+            self.session.put(
+                &format!("{}/control/json/display", self.robot),
+                self.display.as_bytes(),
+                PublishOptions::default(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn receive_is_active(&self, timeout_ms: u32) -> Result<Option<bool>, PlayError> {
+        let sample = match self.players.recv(Some(milliseconds(timeout_ms))) {
+            Ok(sample) => sample,
+            Err(adamo::Error::Timeout) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let is_active = sample.payload[..] == *PLAYER_ID.as_bytes();
+        let was_active = self.is_active.swap(is_active, Ordering::Relaxed);
+        if is_active && !was_active {
+            self.request_keyframe()?;
+        }
+        Ok(Some(is_active))
     }
 }
 
@@ -214,18 +260,17 @@ impl Connection {
             AudioReceiveOptions::default(),
         )?;
         let rumbles = session.subscribe_owned(&format!("{robot}/feedback/gamepad/rumble"))?;
+        let players = session.subscribe_owned(&format!("{robot}/feedback/player"))?;
         let display = serde_json::json!({"width": screen_width, "height": screen_height});
-        session.put(
-            &format!("{robot}/control/json/display"),
-            display.to_string().as_bytes(),
-            PublishOptions::default(),
-        )?;
         Ok(Arc::new(Self {
             session,
             robot,
             video: Mutex::new(video),
             audio,
             rumbles,
+            players,
+            display: display.to_string(),
+            is_active: AtomicBool::new(false),
         }))
     }
 }
