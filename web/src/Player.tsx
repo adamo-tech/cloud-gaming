@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import {
   AdamoProvider,
   AudioStream,
@@ -8,11 +8,13 @@ import {
   useOrg,
   usePublisher,
   useRobotOnline,
+  useSession,
   useSubscription,
   type StreamStats,
 } from "adamo-react";
 import { controlKey, decodeRumbleMessage, playRumble, rumbleKey } from "adamo/teleop";
 import { PausedOverlay } from "./PausedOverlay";
+import { ReconnectingOverlay } from "./ReconnectingOverlay";
 import { useInputCapture, usePointerLocked } from "./useInputCapture";
 
 const GAMEPAD_INDICES = [0, 1, 2, 3];
@@ -20,14 +22,18 @@ const GAMEPAD_INDICES = [0, 1, 2, 3];
 type PlayerProps = {
   robot: string;
   audioSession?: ComponentProps<typeof AdamoProvider>["session"];
+  reconnectStartTime: number | null;
+  onConnectionChange: (isOpen: boolean) => void;
   onExit: () => void;
 };
 
-export function Player({ robot, audioSession, onExit }: PlayerProps) {
+export function Player({ robot, audioSession, reconnectStartTime, onConnectionChange, onExit }: PlayerProps) {
   const org = useOrg() ?? "";
   const isOnline = useRobotOnline(robot);
   const isLocked = usePointerLocked();
   const [stats, setStats] = useState<StreamStats | null>(null);
+  const session = useSession();
+  const hasOpened = useRef(false);
   const display = usePublisher(org ? controlKey(org, robot, "json/display") : "", {
     reliability: Reliability.RELIABLE,
   });
@@ -38,6 +44,15 @@ export function Player({ robot, audioSession, onExit }: PlayerProps) {
     const height = Math.round(Math.min(screen.width, screen.height) * devicePixelRatio);
     void display.put(new TextEncoder().encode(JSON.stringify({ width, height })));
   }, [display]);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const isOpen = session !== null && !session.isClosed?.();
+      hasOpened.current ||= isOpen;
+      if (hasOpened.current) onConnectionChange(isOpen);
+    }, 250);
+    return () => clearInterval(interval);
+  }, [session]);
 
   useInputCapture(org, robot);
   useSubscription(org ? rumbleKey(org, robot) : "", (sample) => {
@@ -69,8 +84,10 @@ export function Player({ robot, audioSession, onExit }: PlayerProps) {
             config={{ org, robotName: robot, deviceId: index, serializationFormat: "msgpack" }}
           />
         ))}
-      {!isLocked && (
-        <PausedOverlay robot={robot} isOnline={isOnline} stats={stats} onExit={onExit} />
+      {reconnectStartTime !== null ? (
+        <ReconnectingOverlay startTime={reconnectStartTime} onExit={onExit} />
+      ) : (
+        !isLocked && <PausedOverlay robot={robot} isOnline={isOnline} stats={stats} onExit={onExit} />
       )}
     </div>
   );

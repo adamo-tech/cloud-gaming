@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   AdamoProvider,
   connectLocalRobot,
@@ -19,6 +19,17 @@ function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
+function isFatal(reason: unknown): boolean {
+  return reason instanceof Error && (reason.name === "WebTransportTicketDeniedError" || reason.message.startsWith("Could not verify the robot"));
+}
+
+function createRuntime(): Promise<NativeRuntimeLike> {
+  return createZenohWebTransport({
+    receiveBufferBytes: 8 * 1024 * 1024,
+    maxPendingSends: 96,
+  });
+}
+
 export function App() {
   const [address, setAddress] = useState(() => localStorage.getItem("address") ?? "");
   const [pairingKey, setPairingKey] = useState(() => localStorage.getItem("pairingKey") ?? "");
@@ -31,6 +42,40 @@ export function App() {
   const [connection, setConnection] = useState<LocalConnection | null>(null);
   const [relayConnection, setRelayConnection] = useState<RelayConnection | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reconnectStartTime, setReconnectStartTime] = useState<number | null>(null);
+  const isReconnecting = reconnectStartTime !== null;
+
+  useEffect(() => {
+    if (!isReconnecting || !connection) return;
+    const controller = new AbortController();
+    let isAttempting = false;
+    const interval = setInterval(() => {
+      if (isAttempting) return;
+      isAttempting = true;
+      createRuntime()
+        .then((runtime) => connectLocalRobot(runtime, address, pairingKey, controller.signal))
+        .then(
+          (nextConnection) => {
+            if (controller.signal.aborted) return void nextConnection.close();
+            void connection.close();
+            setConnection(nextConnection);
+            setReconnectStartTime(null);
+          },
+          (reason) => {
+            isAttempting = false;
+            if (!controller.signal.aborted && isFatal(reason)) setError(errorMessage(reason));
+          },
+        );
+    }, 1000);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
+  }, [isReconnecting, connection]);
+
+  const connectionChanged = (isOpen: boolean) => {
+    setReconnectStartTime((time) => (isOpen ? null : (time ?? Date.now())));
+  };
 
   const play = (event: FormEvent) => {
     event.preventDefault();
@@ -42,10 +87,7 @@ export function App() {
     setError(null);
     void enterPlay();
     setIsConnecting(true);
-    const runtime = createZenohWebTransport({
-      receiveBufferBytes: 8 * 1024 * 1024,
-      maxPendingSends: 96,
-    });
+    const runtime = createRuntime();
     if (isThroughRelay) {
       runtime.then(
         (runtime) => setRelayConnection({ runtime, hostName, apiKey }),
@@ -65,6 +107,7 @@ export function App() {
     setConnection(null);
     setRelayConnection(null);
     setError(null);
+    setReconnectStartTime(null);
   };
 
   if (error) {
@@ -132,9 +175,16 @@ export function App() {
         nativeRuntime={relayConnection.runtime}
         p2p
         p2pRobotId={relayConnection.hostName}
-        onSessionOpenFailed={(reason) => setError(errorMessage(reason))}
+        onSessionOpenFailed={(reason) => {
+          if (!isReconnecting || isFatal(reason)) setError(errorMessage(reason));
+        }}
       >
-        <Player robot={relayConnection.hostName} onExit={exit} />
+        <Player
+          robot={relayConnection.hostName}
+          reconnectStartTime={reconnectStartTime}
+          onConnectionChange={connectionChanged}
+          onExit={exit}
+        />
       </AdamoProvider>
     );
   if (!connection)
@@ -149,7 +199,13 @@ export function App() {
       ctrlSession={connection.session}
       org={connection.organization}
     >
-      <Player robot={connection.robot} audioSession={connection.ctrlSession} onExit={exit} />
+      <Player
+        robot={connection.robot}
+        audioSession={connection.ctrlSession}
+        reconnectStartTime={reconnectStartTime}
+        onConnectionChange={connectionChanged}
+        onExit={exit}
+      />
     </AdamoProvider>
   );
 }
