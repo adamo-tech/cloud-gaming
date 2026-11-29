@@ -22,12 +22,11 @@ const GAMEPAD_INDICES = [0, 1, 2, 3];
 type PlayerProps = {
   robot: string;
   audioSession?: ComponentProps<typeof AdamoProvider>["session"];
-  reconnectStartTime: number | null;
   onConnectionChange: (isOpen: boolean) => void;
   onExit: () => void;
 };
 
-export function Player({ robot, audioSession, reconnectStartTime, onConnectionChange, onExit }: PlayerProps) {
+export function Player({ robot, audioSession, onConnectionChange, onExit }: PlayerProps) {
   const org = useOrg() ?? "";
   const isOnline = useRobotOnline(robot);
   const isLocked = usePointerLocked();
@@ -35,6 +34,9 @@ export function Player({ robot, audioSession, reconnectStartTime, onConnectionCh
   const session = useSession();
   const hasOpened = useRef(false);
   const [audioRestartCount, setAudioRestartCount] = useState(0);
+  const wasOpen = useRef(false);
+  const [videoRestartCount, setVideoRestartCount] = useState(0);
+  const [reconnectStartTime, setReconnectStartTime] = useState<number | null>(null);
   const display = usePublisher(org ? controlKey(org, robot, "json/display") : "", {
     reliability: Reliability.RELIABLE,
   });
@@ -49,8 +51,12 @@ export function Player({ robot, audioSession, reconnectStartTime, onConnectionCh
   useEffect(() => {
     const interval = setInterval(() => {
       const isOpen = session !== null && !session.isClosed?.();
+      if (isOpen && hasOpened.current && !wasOpen.current) setVideoRestartCount((count) => count + 1);
+      wasOpen.current = isOpen;
       hasOpened.current ||= isOpen;
-      if (hasOpened.current) onConnectionChange(isOpen);
+      if (!hasOpened.current) return;
+      onConnectionChange(isOpen);
+      setReconnectStartTime((time) => (isOpen ? null : (time ?? Date.now())));
     }, 250);
     return () => clearInterval(interval);
   }, [session]);
@@ -71,6 +77,7 @@ export function Player({ robot, audioSession, reconnectStartTime, onConnectionCh
   return (
     <div className="fixed inset-0 bg-black">
       <Stream
+        key={videoRestartCount}
         robot={robot}
         track="screen"
         jitterMaxMs={0}

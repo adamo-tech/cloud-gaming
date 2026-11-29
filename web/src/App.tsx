@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   AdamoProvider,
   connectLocalRobot,
@@ -42,8 +42,8 @@ export function App() {
   const [connection, setConnection] = useState<LocalConnection | null>(null);
   const [relayConnection, setRelayConnection] = useState<RelayConnection | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [reconnectStartTime, setReconnectStartTime] = useState<number | null>(null);
-  const isReconnecting = reconnectStartTime !== null;
+  const [isReconnecting, setIsReconnecting] = useState(false);
+  const hasConnected = useRef(false);
 
   useEffect(() => {
     if (!isReconnecting || !connection) return;
@@ -59,7 +59,7 @@ export function App() {
             if (controller.signal.aborted) return void nextConnection.close();
             void connection.close();
             setConnection(nextConnection);
-            setReconnectStartTime(null);
+            setIsReconnecting(false);
           },
           (reason) => {
             isAttempting = false;
@@ -74,7 +74,8 @@ export function App() {
   }, [isReconnecting, connection]);
 
   const connectionChanged = (isOpen: boolean) => {
-    setReconnectStartTime((time) => (isOpen ? null : (time ?? Date.now())));
+    hasConnected.current = true;
+    setIsReconnecting(!isOpen);
   };
 
   const play = (event: FormEvent) => {
@@ -107,7 +108,8 @@ export function App() {
     setConnection(null);
     setRelayConnection(null);
     setError(null);
-    setReconnectStartTime(null);
+    setIsReconnecting(false);
+    hasConnected.current = false;
   };
 
   if (error) {
@@ -176,12 +178,11 @@ export function App() {
         p2p
         p2pRobotId={relayConnection.hostName}
         onSessionOpenFailed={(reason) => {
-          if (!isReconnecting || isFatal(reason)) setError(errorMessage(reason));
+          if (isFatal(reason) || !hasConnected.current) setError(errorMessage(reason));
         }}
       >
         <Player
           robot={relayConnection.hostName}
-          reconnectStartTime={reconnectStartTime}
           onConnectionChange={connectionChanged}
           onExit={exit}
         />
@@ -202,7 +203,6 @@ export function App() {
       <Player
         robot={connection.robot}
         audioSession={connection.ctrlSession}
-        reconnectStartTime={reconnectStartTime}
         onConnectionChange={connectionChanged}
         onExit={exit}
       />
