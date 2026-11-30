@@ -42,6 +42,7 @@ struct Args {
     encoder: Option<String>,
     #[arg(long, default_value_t = 8.0)]
     mouse_smoothing_ms: f32,
+    /// Legacy compatibility flag. Adamo SDK 1.1.0 ignores this setting.
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     experimental: bool,
     #[arg(long, default_value = "pairing-key")]

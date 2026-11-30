@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "adamo"
-version = "1.0.32"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc28c078de4c47c8ff317d8d8a40ccb79a9f312f37f54cf69c782f518ee3071e"
+checksum = "fe84ca9b03d42e9bc819f2377f014b4e369aff503ddb9d4ee624fe30186f14e0"
 dependencies = [
  "adamo-quinn",
  "adamo-quinn-proto",
@@ -76,9 +76,9 @@ dependencies = [
 
 [[package]]
 name = "adamo-quinn"
-version = "0.11.11-adamo.1.0.32"
+version = "0.11.11-adamo.1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce34937016432874ee8d809872e089880b16ab03758200d474b6232ae7e43637"
+checksum = "e686dd3592d3f5d49b5c8771f093c0484d89e7e65ef9d2062c77f791eaf7a6d7"
 dependencies = [
  "adamo-quinn-proto",
  "bytes",
@@ -96,9 +96,9 @@ dependencies = [
 
 [[package]]
 name = "adamo-quinn-proto"
-version = "0.11.17-adamo.1.0.32"
+version = "0.11.17-adamo.1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c0bf7d026708d9a8c49932ebc348089873e9ca1fa526ef3a90bbf535c8d88bd"
+checksum = "b6d59a0f38f7d12f857e1d6915545341389686f37df280114fede501d2a50cdf"
 dependencies = [
  "bytes",
  "fastbloom",
@@ -123,9 +123,9 @@ dependencies = [
 
 [[package]]
 name = "adamo-web-transport-quinn"
-version = "0.12.1-adamo.1.0.32"
+version = "0.12.1-adamo.1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "432077016ced3b53df8eda5d88e82e96f646a225fe473e00f9a220a45fd841cf"
+checksum = "d570f19b2f9e3bab8ff7559ee58549dd1c8a9608c150e3dacaeddb8c4e8d2899"
 dependencies = [
  "adamo-quinn",
  "bytes",
@@ -144,9 +144,9 @@ dependencies = [
 
 [[package]]
 name = "adamo-zenoh"
-version = "1.9.0-adamo.1.0.32"
+version = "1.9.0-adamo.1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef6e1e04abedfc2f8d267da1b3bc2d9ef0e8108fe4bf8260998c627c62f8a148"
+checksum = "28822e33ce20277be3f3903397dd1ed03a4f697dc37b104879c37ada3e0128cd"
 dependencies = [
  "adamo-quinn",
  "adamo-quinn-proto",

@@ -74,7 +74,7 @@ The host waits for a player before it starts gamescope, at that player's screen 
 | `--mouse-smoothing-ms` | `8` | Spreads mouse motion over this many milliseconds; `0` turns it off |
 | `--pairing-key-file` | `pairing-key` | Where the pairing key is saved |
 | `--name` | `cloud-gaming` | The host's name, shown in the browser player |
-| `--experimental` | `true` | The Adamo SDK's experimental mode, turn off if you observe latency issues |
+| `--experimental` | `true` | Legacy compatibility flag. Adamo SDK 1.1.0 ignores this setting |
 
 ## Play in a browser
 
@@ -178,13 +178,12 @@ You can also connect through Adamo's relays. Sign up at [operate.adamohq.com](ht
 ADAMO_API_KEY=<API key> cargo run --release -- -- steam -gamepadui
 ```
 
-In the player, pick Adamo relay and enter the host's name (`--name`, `cloud-gaming` by default) and the API key. The player still connects directly when it can reach the PC, and goes through the relay otherwise.
+In the player, pick Adamo relay and enter the host's name (`--name`, `cloud-gaming` by default) and the API key. The browser player tries a direct connection before using the relay. The iOS and Android apps use TLS over TCP in relay mode. Choose Local network and enter the PC's address and pairing key to connect directly from either app.
 
 ## Tips
 
 - **Older GPUs and iPhones:** `--codec h264` works on far more hardware than AV1.
 - **Stutter on iPhone:** turn off AirDrop (Control Center, AirDrop, Receiving Off) and Handoff (Settings, General, AirPlay & Continuity). While they are on, the iPhone's Wi-Fi leaves your network for about 100 ms roughly once a second, which freezes the video.
-- **High or jumpy latency:** try `--experimental false`, which turns off the SDK's experimental BBRv3 congestion control.
 - **Stuttering mouse-look:** a 125 Hz mouse sends two or three reports per frame, so the host smooths motion over 8 ms by default. With a 500 Hz or faster gaming mouse, `--mouse-smoothing-ms 0` sends every report as it arrives, with no added latency.
 - **Changing screens:** reconnecting from the same screen keeps the game running. A player with a different screen size restarts gamescope at the new size, which closes the game.
 - **One player at a time:** the host is built for a single player.
