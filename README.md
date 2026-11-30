@@ -178,7 +178,7 @@ You can also connect through Adamo's relays. Sign up at [operate.adamohq.com](ht
 ADAMO_API_KEY=<API key> cargo run --release -- -- steam -gamepadui
 ```
 
-In the player, pick Adamo relay and enter the host's name (`--name`, `cloud-gaming` by default) and the API key. The browser player tries a direct connection before using the relay. The iOS and Android apps use TLS over TCP in relay mode. Choose Local network and enter the PC's address and pairing key to connect directly from either app.
+In the player, pick Adamo relay and enter the host's name (`--name`, `cloud-gaming` by default) and the API key. The player still connects directly when it can reach the PC, and goes through the relay otherwise.
 
 ## Tips
 

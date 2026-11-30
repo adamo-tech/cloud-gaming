@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use adamo::video_receive_session::AccessUnitReceiver;
 use adamo::{
-    AudioReceiveOptions, AudioReceiver, Joy, Priority, Protocol, PublishOptions, Rumble, Session,
-    Subscriber,
+    AudioReceiveOptions, AudioReceiver, Joy, Priority, PublishOptions, Rumble, Session, Subscriber,
 };
 
 uniffi::setup_scaffolding!();
@@ -117,9 +116,7 @@ impl Connection {
         screen_width: u32,
         screen_height: u32,
     ) -> Result<Arc<Self>, PlayError> {
-        // Adamo 1.1.0 requires native BBRv3 for relay QUIC, and the Rust crate
-        // does not bundle the native library for iOS or Android.
-        let session = Arc::new(Session::connect(Some(&api_key), Protocol::Tcp)?);
+        let session = Arc::new(Session::connect_direct(Some(&api_key), &host_name)?);
         Self::open(session, host_name, screen_width, screen_height)
     }
 
