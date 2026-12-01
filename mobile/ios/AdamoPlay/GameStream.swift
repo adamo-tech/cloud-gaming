@@ -4,6 +4,7 @@ import UIKit
 import os
 
 private let receiveTimeoutMs: UInt32 = 100
+private let heartbeatInterval = Duration.milliseconds(500)
 private let audioPrebufferSeconds = 0.06
 private let audioMaxQueuedSeconds = 0.15
 
@@ -19,6 +20,8 @@ final class GameStream: ObservableObject {
     @Published var error: String?
     @Published var framesPerSecond = 0
     @Published var latencyMs = 0
+    @Published var isActive: Bool?
+    @Published var hasPlayed = false
     private let isRunning = OSAllocatedUnfairLock(initialState: true)
     private let threads = DispatchGroup()
 
@@ -29,6 +32,11 @@ final class GameStream: ObservableObject {
         start(playVideo)
         start(playAudio)
         start(forwardRumble)
+        start(arbitratePlayers)
+    }
+
+    func takeOver() {
+        try? connection.sendHeartbeat(isTakeover: true)
     }
 
     func close() {
@@ -138,6 +146,22 @@ final class GameStream: ObservableObject {
         while shouldRun {
             if let rumble = try connection.receiveRumble(timeoutMs: receiveTimeoutMs) {
                 DispatchQueue.main.async { try? self.gamepads.rumble(rumble) }
+            }
+        }
+    }
+
+    private func arbitratePlayers() throws {
+        var nextHeartbeat = ContinuousClock.now
+        while shouldRun {
+            if nextHeartbeat <= .now {
+                try connection.sendHeartbeat(isTakeover: false)
+                nextHeartbeat = .now + heartbeatInterval
+            }
+            if let isActive = try connection.receiveIsActive(timeoutMs: receiveTimeoutMs) {
+                DispatchQueue.main.async {
+                    self.isActive = isActive
+                    self.hasPlayed = self.hasPlayed || isActive
+                }
             }
         }
     }

@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   AdamoProvider,
   connectLocalRobot,
@@ -7,6 +7,8 @@ import {
 } from "adamo-react";
 import { createZenohWebTransport } from "@adamo-tech/zenoh-webtransport";
 import { Player } from "./Player";
+import { ReconnectingOverlay } from "./ReconnectingOverlay";
+import { SinglePlayerGate } from "./SinglePlayerGate";
 import { enterPlay, leavePlay } from "./play";
 
 const FIELD_CLASS =
@@ -17,6 +19,17 @@ type RelayConnection = { runtime: NativeRuntimeLike; hostName: string; apiKey: s
 
 function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
+}
+
+function isFatal(reason: unknown): boolean {
+  return reason instanceof Error && (reason.name === "WebTransportTicketDeniedError" || reason.message.startsWith("Could not verify the robot"));
+}
+
+function createRuntime(): Promise<NativeRuntimeLike> {
+  return createZenohWebTransport({
+    receiveBufferBytes: 8 * 1024 * 1024,
+    maxPendingSends: 96,
+  });
 }
 
 export function App() {
@@ -31,6 +44,89 @@ export function App() {
   const [connection, setConnection] = useState<LocalConnection | null>(null);
   const [relayConnection, setRelayConnection] = useState<RelayConnection | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reconnectStartTime, setReconnectStartTime] = useState<number | null>(null);
+  const [relayAttemptCount, setRelayAttemptCount] = useState(0);
+  const hasConnected = useRef(false);
+
+  useEffect(() => {
+    if (reconnectStartTime === null || !connection) return;
+    const controller = new AbortController();
+    let isAttempting = false;
+    const interval = setInterval(() => {
+      if (isAttempting) return;
+      isAttempting = true;
+      createRuntime()
+        .then((runtime) => connectLocalRobot(runtime, address, pairingKey, controller.signal))
+        .then(
+          (nextConnection) => {
+            if (controller.signal.aborted) return void nextConnection.close();
+            void connection.close();
+            setConnection(nextConnection);
+            setReconnectStartTime(null);
+            setError(null);
+          },
+          (reason) => {
+            isAttempting = false;
+            if (!controller.signal.aborted && isFatal(reason)) setError(errorMessage(reason));
+          },
+        );
+    }, 1000);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
+  }, [reconnectStartTime, connection]);
+
+  useEffect(() => {
+    if (error === null || connection) return;
+    const controller = new AbortController();
+    let isAttempting = false;
+    const interval = setInterval(() => {
+      if (isAttempting) return;
+      isAttempting = true;
+      void connect(controller.signal).then(() => {
+        isAttempting = false;
+      });
+    }, 1000);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
+  }, [error, connection]);
+
+  const connectionChanged = (isOpen: boolean) => {
+    hasConnected.current = true;
+    setReconnectStartTime((time) => (isOpen ? null : (time ?? Date.now())));
+    if (isOpen) setError(null);
+  };
+
+  const connect = (signal?: AbortSignal): Promise<void> => {
+    const runtime = createRuntime();
+    if (isThroughRelay) {
+      return runtime.then(
+        (runtime) => {
+          if (signal?.aborted) return;
+          setRelayConnection({ runtime, hostName, apiKey });
+          setRelayAttemptCount((count) => count + 1);
+        },
+        (reason) => {
+          if (!signal?.aborted) setError(errorMessage(reason));
+        },
+      );
+    }
+    return runtime
+      .then((runtime) => connectLocalRobot(runtime, address, pairingKey, signal))
+      .then(
+        (nextConnection) => {
+          if (signal?.aborted) return void nextConnection.close();
+          setConnection(nextConnection);
+          setError(null);
+        },
+        (reason) => {
+          if (!signal?.aborted) setError(errorMessage(reason));
+        },
+      );
+  };
 
   const play = (event: FormEvent) => {
     event.preventDefault();
@@ -42,20 +138,7 @@ export function App() {
     setError(null);
     void enterPlay();
     setIsConnecting(true);
-    const runtime = createZenohWebTransport({
-      receiveBufferBytes: 8 * 1024 * 1024,
-      maxPendingSends: 96,
-    });
-    if (isThroughRelay) {
-      runtime.then(
-        (runtime) => setRelayConnection({ runtime, hostName, apiKey }),
-        (reason) => setError(errorMessage(reason)),
-      );
-    } else {
-      runtime
-        .then((runtime) => connectLocalRobot(runtime, address, pairingKey))
-        .then(setConnection, (reason) => setError(errorMessage(reason)));
-    }
+    void connect();
   };
 
   const exit = () => {
@@ -65,22 +148,10 @@ export function App() {
     setConnection(null);
     setRelayConnection(null);
     setError(null);
+    setReconnectStartTime(null);
+    hasConnected.current = false;
   };
 
-  if (error) {
-    return (
-      <Centered>
-        <h1 className="font-serif text-2xl font-bold text-white mb-2">Could not connect</h1>
-        <p className="text-sm text-danger break-words mb-6">{error}</p>
-        <button
-          onClick={exit}
-          className="w-full rounded-lg bg-white/[0.1] px-4 py-2.5 text-sm font-medium text-white hover:bg-white/[0.15] transition-colors"
-        >
-          Back
-        </button>
-      </Centered>
-    );
-  }
   if (!isConnecting) {
     return (
       <Centered>
@@ -125,32 +196,67 @@ export function App() {
       </Centered>
     );
   }
-  if (relayConnection)
-    return (
-      <AdamoProvider
-        apiKey={relayConnection.apiKey}
-        nativeRuntime={relayConnection.runtime}
-        p2p
-        p2pRobotId={relayConnection.hostName}
-        onSessionOpenFailed={(reason) => setError(errorMessage(reason))}
-      >
-        <Player robot={relayConnection.hostName} onExit={exit} />
-      </AdamoProvider>
-    );
-  if (!connection)
-    return (
-      <Centered>
-        <p className="text-zinc-200">Connecting…</p>
-      </Centered>
-    );
   return (
-    <AdamoProvider
-      session={connection.session}
-      ctrlSession={connection.session}
-      org={connection.organization}
-    >
-      <Player robot={connection.robot} audioSession={connection.ctrlSession} onExit={exit} />
-    </AdamoProvider>
+    <>
+      {relayConnection ? (
+        <AdamoProvider
+          key={relayAttemptCount}
+          apiKey={relayConnection.apiKey}
+          nativeRuntime={relayConnection.runtime}
+          p2p
+          p2pRobotId={relayConnection.hostName}
+          onSessionOpenFailed={(reason) => {
+            if (hasConnected.current && reason instanceof Error && reason.name === "WebTransportTicketDeniedError") setTimeout(() => setRelayAttemptCount((count) => count + 1), 1000);
+            else if (isFatal(reason) || !hasConnected.current) setError(errorMessage(reason));
+          }}
+        >
+          <SinglePlayerGate robot={relayConnection.hostName} onExit={exit}>
+            <Player
+              robot={relayConnection.hostName}
+              isReconnecting={reconnectStartTime !== null}
+              onConnectionChange={connectionChanged}
+              onExit={exit}
+            />
+          </SinglePlayerGate>
+        </AdamoProvider>
+      ) : connection ? (
+        <AdamoProvider
+          session={connection.session}
+          ctrlSession={connection.session}
+          org={connection.organization}
+        >
+          <SinglePlayerGate robot={connection.robot} onExit={exit}>
+            <Player
+              robot={connection.robot}
+              audioSession={connection.ctrlSession}
+              isReconnecting={reconnectStartTime !== null}
+              onConnectionChange={connectionChanged}
+              onExit={exit}
+            />
+          </SinglePlayerGate>
+        </AdamoProvider>
+      ) : (
+        <Centered>
+          <p className="text-zinc-200">Connecting…</p>
+        </Centered>
+      )}
+      {reconnectStartTime !== null && <ReconnectingOverlay startTime={reconnectStartTime} onExit={exit} />}
+      {error && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/80 px-4">
+          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-navy-900/40 p-8 backdrop-blur-md">
+            <h1 className="font-serif text-2xl font-bold text-white mb-2">Could not connect</h1>
+            <p className="text-sm text-danger break-words mb-2">{error}</p>
+            <p className="text-sm text-zinc-200 mb-6">Retrying…</p>
+            <button
+              onClick={exit}
+              className="w-full rounded-lg bg-white/[0.1] px-4 py-2.5 text-sm font-medium text-white hover:bg-white/[0.15] transition-colors"
+            >
+              Back
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

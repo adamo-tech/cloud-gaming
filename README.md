@@ -80,13 +80,17 @@ The host waits for a player before it starts gamescope, at that player's screen 
 
 The browser player runs in Chrome, Firefox and Safari. Safari decodes AV1 only up to 1080p, so for Safari start the host with `--max-width 1920 --max-height 1080`, or with `--codec h264`. Only Chrome locks the keyboard, so in Firefox and Safari some shortcuts still go to the browser.
 
+Open [play.adamohq.com](https://play.adamohq.com), enter the gaming PC's address (for example `192.168.1.20`) and the pairing key, and press Play. The player goes fullscreen and captures the mouse and keyboard. Press Esc to release them, and click the video to capture them again. To play in the browser window instead, press Esc and turn off Fullscreen at the top. Up to four gamepads connected to the computer are forwarded.
+
+To run the player yourself, open http://localhost:5179 after:
+
 ```
 cd web
 npm install
-npm run dev
+npm run dev -- --port 5179
 ```
 
-Open http://localhost:5180, enter the gaming PC's address (for example `192.168.1.20`) and the pairing key, and press Play. The player goes fullscreen and captures the mouse and keyboard. Press Esc to release them, and click the video to capture them again. Up to four gamepads connected to the computer are forwarded.
+Adamo's relays accept browser players only from play.adamohq.com and http://localhost:5179, so use that address for Adamo relay mode.
 
 ## Play on Android
 
@@ -183,7 +187,7 @@ In the player, pick Adamo relay and enter the host's name (`--name`, `cloud-gami
 ## Tips
 
 - **Older GPUs and iPhones:** `--codec h264` works on far more hardware than AV1.
-- **Stutter on iPhone:** turn off AirDrop (Control Center, AirDrop, Receiving Off) and Handoff (Settings, General, AirPlay & Continuity). While they are on, the iPhone's Wi-Fi leaves your network for about 100 ms roughly once a second, which freezes the video.
+- **Stutter on iPhone or Mac:** turn off AirDrop and Handoff. On iPhone, set Control Center, AirDrop to Receiving Off and turn off Handoff in Settings, General, AirPlay & Continuity. On Mac, set Control Center, AirDrop to No One and turn off Handoff in System Settings, General, AirDrop & Handoff. While they are on, the device's Wi-Fi leaves your network for about 100 ms roughly once a second, which freezes the video.
 - **High or jumpy latency:** try `--experimental false`, which turns off the SDK's experimental BBRv3 congestion control.
 - **Stuttering mouse-look:** a 125 Hz mouse sends two or three reports per frame, so the host smooths motion over 8 ms by default. With a 500 Hz or faster gaming mouse, `--mouse-smoothing-ms 0` sends every report as it arrives, with no added latency.
 - **Changing screens:** reconnecting from the same screen keeps the game running. A player with a different screen size restarts gamescope at the new size, which closes the game.

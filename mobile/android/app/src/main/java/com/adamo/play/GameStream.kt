@@ -18,16 +18,19 @@ import uniffi.adamo_play.fabricNowUs
 import uniffi.adamo_play.videoFormat
 
 private const val RECEIVE_TIMEOUT_MS = 100u
+private const val HEARTBEAT_INTERVAL_NS = 500_000_000L
 
 class GameStream(private val connection: Connection, private val gamepads: Gamepads) : SurfaceHolder.Callback {
     val videoAspectRatio = mutableStateOf(16f / 9f)
     val error = mutableStateOf<String?>(null)
     val framesPerSecond = mutableStateOf(0)
     val latencyMs = mutableStateOf(0)
+    val isActive = mutableStateOf<Boolean?>(null)
+    val hasPlayed = mutableStateOf(false)
     @Volatile private var isRunning = true
     @Volatile private var videoSurface: Surface? = null
     private var videoThread: Thread? = null
-    private val threads = listOf(start(::playAudio), start(::forwardRumble))
+    private val threads = listOf(start(::playAudio), start(::forwardRumble), start(::arbitratePlayers))
 
     init {
         gamepads.connection = connection
@@ -43,6 +46,10 @@ class GameStream(private val connection: Connection, private val gamepads: Gamep
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         videoSurface = null
         videoThread?.join()
+    }
+
+    fun takeOver() {
+        connection.sendHeartbeat(true)
     }
 
     fun close() {
@@ -131,6 +138,20 @@ class GameStream(private val connection: Connection, private val gamepads: Gamep
     private fun forwardRumble() {
         while (isRunning) {
             connection.receiveRumble(RECEIVE_TIMEOUT_MS)?.let(gamepads::rumble)
+        }
+    }
+
+    private fun arbitratePlayers() {
+        var nextHeartbeatNs = System.nanoTime()
+        while (isRunning) {
+            if (System.nanoTime() >= nextHeartbeatNs) {
+                connection.sendHeartbeat(false)
+                nextHeartbeatNs = System.nanoTime() + HEARTBEAT_INTERVAL_NS
+            }
+            connection.receiveIsActive(RECEIVE_TIMEOUT_MS)?.let {
+                isActive.value = it
+                hasPlayed.value = hasPlayed.value || it
+            }
         }
     }
 }

@@ -11,18 +11,21 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use adamo::p2p::P2pOptions;
 use adamo::{
-    AudioChannels, AudioOptions, ControlMessage, DirectOptions, Protocol, Robot, VideoOptions,
+    AudioChannels, AudioOptions, ControlMessage, DirectOptions, Protocol, PublisherOptions, Robot,
+    VideoOptions,
 };
 use clap::Parser;
 
 const AUDIO_SINK: &str = "cloud_gaming_audio";
 const GAMESCOPE_INPUT_SOCKET: &str = "gamescope-0-ei";
+const PLAYER_TIMEOUT: Duration = Duration::from_millis(1500);
+const GAME_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Parser)]
 struct Args {
@@ -73,12 +76,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let emulator = emulator::Emulator::new();
     keyboard::forward_keyboard(&robot, emulator.clone())?;
     mouse::forward_mouse(&robot, emulator.clone(), args.mouse_smoothing_ms)?;
+    arbitrate_players(&robot, &args.name)?;
     let robot = Arc::new(RwLock::new(robot));
     gamepad::forward_gamepads(&robot)?;
 
     let mut size = displays.recv()?;
     loop {
-        let gamescope = Gamescope::start(&args, size)?;
+        let mut gamescope = Gamescope::start(&args, size)?;
         emulator.connect(&gamescope.input_socket)?;
         let track = {
             let mut robot = robot.write().unwrap();
@@ -87,7 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let cursor = cursor::CursorReader::connect(&gamescope.x_display, size.0, size.1)?;
         capture::stream_gamescope(track, cursor, size.0, size.1, args.fps)?;
-        size = run_until_resized(&robot.read().unwrap(), &displays, size)?;
+        size = run_until_resized(&robot.read().unwrap(), &displays, size, &mut gamescope)?;
         gamescope.stop()?;
     }
 }
@@ -96,18 +100,45 @@ fn run_until_resized(
     robot: &Robot,
     displays: &Receiver<(u32, u32)>,
     size: (u32, u32),
+    gamescope: &mut Gamescope,
 ) -> Result<(u32, u32), Box<dyn Error>> {
     std::thread::scope(|scope| -> Result<(u32, u32), Box<dyn Error>> {
         let run = scope.spawn(|| robot.run());
         let new_size = loop {
-            let display = displays.recv()?;
-            if display != size {
-                break display;
+            match displays.recv_timeout(GAME_POLL_INTERVAL) {
+                Ok(display) if display != size => break display,
+                Err(RecvTimeoutError::Timeout) if gamescope.process.try_wait()?.is_some() => break size,
+                Err(RecvTimeoutError::Disconnected) => return Err(RecvTimeoutError::Disconnected.into()),
+                _ => {}
             }
         };
         robot.stop()?;
         run.join().unwrap()?;
         Ok(new_size)
+    })
+}
+
+fn arbitrate_players(robot: &Robot, name: &str) -> adamo::Result<()> {
+    let options = PublisherOptions {
+        reliable: true,
+        compression: false,
+        ..PublisherOptions::default()
+    };
+    let publisher = robot.publisher(&format!("{name}/feedback/player"), options)?;
+    let active_player = Mutex::new((String::new(), Instant::now()));
+    robot.on_control("json/player", move |sample| {
+        if let ControlMessage::Raw(message) = sample.message {
+            let id = message["id"].as_str().unwrap();
+            let mut active_player = active_player.lock().unwrap();
+            if message["takeover"] == true
+                || active_player.0.is_empty()
+                || active_player.0 == id
+                || active_player.1.elapsed() > PLAYER_TIMEOUT
+            {
+                *active_player = (id.to_owned(), Instant::now());
+            }
+            let _ = publisher.put(active_player.0.as_bytes());
+        }
     })
 }
 
