@@ -1,8 +1,9 @@
+import Adamo
 import SwiftUI
 
 struct ConnectView: View {
     let tabletopFold: CGRect?
-    let onConnect: (Connection) -> Void
+    let onConnect: (GameConnection) -> Void
     @AppStorage("address") private var address = ""
     @AppStorage("pairingKey") private var pairingKey = ""
     @AppStorage("isThroughRelay") private var isThroughRelay = false
@@ -130,15 +131,17 @@ struct ConnectView: View {
         Task {
             do {
                 let connection = try await Task.detached {
-                    isThroughRelay
-                        ? try Connection.connectThroughRelay(apiKey: apiKey, hostName: hostName, screenWidth: screenWidth, screenHeight: screenHeight)
-                        : try Connection.connect(address: address, pairingKey: pairingKey, screenWidth: screenWidth, screenHeight: screenHeight)
+                    let session = isThroughRelay
+                        ? try Session.connectDirect(apiKey: apiKey, robot: hostName)
+                        : try Session.connectLocal(address: address, pairingKey: pairingKey)
+                    guard let robot = isThroughRelay ? hostName : session.localRobot else {
+                        throw GameConnectionError.missingHost
+                    }
+                    return try GameConnection(session: session, robot: robot, screenWidth: screenWidth, screenHeight: screenHeight)
                 }.value
                 onConnect(connection)
-            } catch let PlayError.Failed(message) {
-                error = message
             } catch {
-                self.error = "\(error)"
+                self.error = error.localizedDescription
             }
             isConnecting = false
         }
