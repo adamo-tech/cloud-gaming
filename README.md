@@ -106,13 +106,13 @@ cd mobile/android
 
 ## Play on iPhone
 
-Adamo Play runs on iOS 17 or newer. AV1 needs an iPhone with an A17 Pro or newer; for older iPhones, start the host with `--codec h264`. To build it you need Xcode and:
+Adamo Play runs on iOS 17 or newer. AV1 needs an iPhone with an A17 Pro or newer. For older iPhones, start the host with `--codec h264`. To build it, install Xcode and sign in to GitHub CLI with an account that can access the `adamo-tech/adamo` releases.
 
 ```
-brew install xcodegen
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-mobile/build-core.sh iphonesimulator
+brew install gh xcodegen
+gh auth login
 cd mobile/ios
+bash fetch-sdk.sh
 xcodegen
 open AdamoPlay.xcodeproj
 ```

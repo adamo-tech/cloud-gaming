@@ -1,9 +1,10 @@
+import Adamo
 import AVFoundation
 import CoreMedia
 import UIKit
 import os
 
-private let receiveTimeoutMs: UInt32 = 100
+private let receiveTimeoutMs: UInt64 = 100
 private let audioPrebufferSeconds = 0.06
 private let audioMaxQueuedSeconds = 0.15
 
@@ -13,7 +14,7 @@ final class VideoView: UIView {
 }
 
 final class GameStream: ObservableObject {
-    let connection: Connection
+    let connection: GameConnection
     let gamepads: Gamepads
     let videoView = VideoView()
     @Published var error: String?
@@ -21,18 +22,29 @@ final class GameStream: ObservableObject {
     @Published var latencyMs = 0
     private let isRunning = OSAllocatedUnfairLock(initialState: true)
     private let threads = DispatchGroup()
+    private var rumbleTask: Task<Void, Never>?
 
-    init(connection: Connection) {
+    init(connection: GameConnection) {
         self.connection = connection
         gamepads = Gamepads(connection: connection)
         videoView.displayLayer.videoGravity = .resizeAspect
         start(playVideo)
         start(playAudio)
-        start(forwardRumble)
+        rumbleTask = Task { @MainActor [weak self] in
+            do {
+                for try await rumble in connection.rumbles {
+                    guard !Task.isCancelled else { return }
+                    try? self?.gamepads.rumble(rumble)
+                }
+            } catch {
+                if !Task.isCancelled { self?.error = error.localizedDescription }
+            }
+        }
     }
 
     func close() {
         isRunning.withLock { $0 = false }
+        rumbleTask?.cancel()
         threads.wait()
         gamepads.stop()
     }
@@ -44,10 +56,8 @@ final class GameStream: ObservableObject {
         let thread = Thread {
             do {
                 try body()
-            } catch let PlayError.Failed(message) {
-                DispatchQueue.main.async { self.error = message }
             } catch {
-                DispatchQueue.main.async { self.error = "\(error)" }
+                DispatchQueue.main.async { self.error = error.localizedDescription }
             }
             self.threads.leave()
         }
@@ -62,23 +72,20 @@ final class GameStream: ObservableObject {
         var windowFrameCount = 0
         var windowLatencyUs: Int64 = 0
         while shouldRun {
-            guard let frame = try connection.receiveVideo(timeoutMs: receiveTimeoutMs) else { continue }
+            guard let frame = try connection.receiveVideo(timeoutMilliseconds: receiveTimeoutMs) else { continue }
             if renderer.status == .failed {
                 renderer.flush()
+            }
+            if formatDescription.map({ CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: frame.pixels) }) != true {
                 formatDescription = nil
+                CMVideoFormatDescriptionCreateForImageBuffer(
+                    allocator: nil, imageBuffer: frame.pixels, formatDescriptionOut: &formatDescription
+                )
             }
-            if frame.isKeyframe, let format = videoFormat(keyframe: frame.data) {
-                formatDescription = makeFormatDescription(format)
-            }
-            guard let formatDescription else {
-                try connection.requestKeyframe()
-                continue
-            }
-            let isH264 = CMFormatDescriptionGetMediaSubType(formatDescription) == kCMVideoCodecType_H264
-            let sample = isH264 ? h264LengthPrefixed(accessUnit: frame.data) : frame.data
-            renderer.enqueue(makeSampleBuffer(sample, isKeyframe: frame.isKeyframe, formatDescription))
+            guard let formatDescription, let sample = makeSampleBuffer(frame.pixels, formatDescription) else { continue }
+            renderer.enqueue(sample)
             windowFrameCount += 1
-            windowLatencyUs += Int64(fabricNowUs()) - Int64(frame.captureTimeUs)
+            windowLatencyUs += Int64(FabricClock.nowMicroseconds) - Int64(frame.captureTimeMicroseconds)
             if windowStart.duration(to: .now) >= .seconds(1) {
                 let framesPerSecond = windowFrameCount
                 let latencyMs = Int(windowLatencyUs / Int64(windowFrameCount) / 1000)
@@ -105,9 +112,9 @@ final class GameStream: ObservableObject {
         var queuedSampleCount = OSAllocatedUnfairLock(initialState: 0)
         var pendingBuffers: [AVAudioPCMBuffer] = []
         while shouldRun {
-            guard let frame = try connection.receiveAudio(timeoutMs: receiveTimeoutMs) else { continue }
+            guard let frame = try connection.audio.receive(timeoutMilliseconds: receiveTimeoutMs) else { continue }
             if format == nil {
-                format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(frame.sampleRate), channels: AVAudioChannelCount(frame.channelCount), interleaved: false)
+                format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(frame.sampleRate), channels: AVAudioChannelCount(frame.channels), interleaved: false)
                 engine.connect(player, to: engine.mainMixerNode, format: format)
             }
             if !engine.isRunning {
@@ -133,62 +140,31 @@ final class GameStream: ObservableObject {
         }
         engine.stop()
     }
-
-    private func forwardRumble() throws {
-        while shouldRun {
-            if let rumble = try connection.receiveRumble(timeoutMs: receiveTimeoutMs) {
-                DispatchQueue.main.async { try? self.gamepads.rumble(rumble) }
-            }
-        }
-    }
 }
 
-private func makeFormatDescription(_ format: VideoFormat) -> CMVideoFormatDescription {
-    var formatDescription: CMVideoFormatDescription?
-    switch format {
-    case let .av1(width, height, codecConfiguration):
-        let extensions = [kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: ["av1C": codecConfiguration]] as CFDictionary
-        CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_AV1, width: Int32(width), height: Int32(height), extensions: extensions, formatDescriptionOut: &formatDescription)
-    case let .h264(_, _, sequenceParameterSet, pictureParameterSet):
-        sequenceParameterSet.withUnsafeBytes { sequenceBytes in
-            pictureParameterSet.withUnsafeBytes { pictureBytes in
-                let parameterSets = [sequenceBytes, pictureBytes].map { $0.bindMemory(to: UInt8.self).baseAddress! }
-                let parameterSetSizes = [sequenceBytes.count, pictureBytes.count]
-                _ = CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: 2, parameterSetPointers: parameterSets, parameterSetSizes: parameterSetSizes, nalUnitHeaderLength: 4, formatDescriptionOut: &formatDescription)
-            }
-        }
-    }
-    return formatDescription!
-}
-
-private func makeSampleBuffer(_ data: Data, isKeyframe: Bool, _ formatDescription: CMVideoFormatDescription) -> CMSampleBuffer {
-    var blockBuffer: CMBlockBuffer?
-    CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: data.count, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: data.count, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &blockBuffer)
-    data.withUnsafeBytes { bytes in
-        _ = CMBlockBufferReplaceDataBytes(with: bytes.baseAddress!, blockBuffer: blockBuffer!, offsetIntoDestination: 0, dataLength: bytes.count)
-    }
+private func makeSampleBuffer(_ pixels: CVPixelBuffer, _ formatDescription: CMVideoFormatDescription) -> CMSampleBuffer? {
+    var timing = CMSampleTimingInfo(
+        duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid
+    )
     var sampleBuffer: CMSampleBuffer?
-    var sampleSize = data.count
-    CMSampleBufferCreateReady(allocator: nil, dataBuffer: blockBuffer, formatDescription: formatDescription, sampleCount: 1, sampleTimingEntryCount: 0, sampleTimingArray: nil, sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuffer)
-    let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer!, createIfNecessary: true)! as NSArray
+    guard CMSampleBufferCreateReadyWithImageBuffer(
+        allocator: nil, imageBuffer: pixels, formatDescription: formatDescription,
+        sampleTiming: &timing, sampleBufferOut: &sampleBuffer
+    ) == noErr, let sampleBuffer else { return nil }
+    let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true)! as NSArray
     let attachment = attachments[0] as! NSMutableDictionary
     attachment[kCMSampleAttachmentKey_DisplayImmediately] = true
-    attachment[kCMSampleAttachmentKey_NotSync] = !isKeyframe
-    return sampleBuffer!
+    return sampleBuffer
 }
 
 private func makeAudioBuffer(_ frame: AudioFrame, _ format: AVAudioFormat) -> AVAudioPCMBuffer {
-    let channelCount = Int(frame.channelCount)
-    let sampleCount = frame.pcmBytes.count / MemoryLayout<Int16>.size
-    let frameLength = sampleCount / channelCount
+    let channelCount = Int(frame.channels)
+    let frameLength = frame.samples.count / channelCount
     let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameLength))!
     buffer.frameLength = AVAudioFrameCount(frameLength)
     let channels = buffer.floatChannelData!
-    frame.pcmBytes.withUnsafeBytes { bytes in
-        for index in 0..<sampleCount {
-            let sample = Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index * MemoryLayout<Int16>.size, as: Int16.self))
-            channels[index % channelCount][index / channelCount] = Float(sample) / Float(Int16.max)
-        }
+    for (index, sample) in frame.samples.enumerated() {
+        channels[index % channelCount][index / channelCount] = Float(sample) / Float(Int16.max)
     }
     return buffer
 }

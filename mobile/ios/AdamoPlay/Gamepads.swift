@@ -1,3 +1,4 @@
+import Adamo
 import CoreHaptics
 import GameController
 
@@ -5,14 +6,14 @@ let phoneVibrationKey = "isPhoneVibrationEnabled"
 
 final class Gamepads: ObservableObject {
     @Published private(set) var hasPhysicalGamepad = false
-    private let connection: Connection
+    private let connection: GameConnection
     private var touchAxes = [Double](repeating: 0, count: 6)
     private var touchButtons = [Int32](repeating: 0, count: 17)
     private var hapticEngines: [ObjectIdentifier?: CHHapticEngine] = [:]
     private var hapticPlayers: [ObjectIdentifier?: CHHapticPatternPlayer] = [:]
     private var observers: [NSObjectProtocol] = []
 
-    init(connection: Connection) {
+    init(connection: GameConnection) {
         self.connection = connection
         for name in [Notification.Name.GCControllerDidConnect, .GCControllerDidDisconnect] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.update() })
@@ -41,7 +42,7 @@ final class Gamepads: ObservableObject {
         sendTouch()
     }
 
-    func rumble(_ rumble: GamepadRumble) throws {
+    func rumble(_ rumble: Rumble) throws {
         let controllers = GCController.controllers()
         let index = Int(rumble.gamepadIndex)
         let controller = index < controllers.count ? controllers[index] : nil
@@ -51,7 +52,7 @@ final class Gamepads: ObservableObject {
         if intensity == 0 || (controller == nil && !UserDefaults.standard.bool(forKey: phoneVibrationKey)) { return }
         let engine = try hapticEngines[key] ?? makeHapticEngine(controller)
         hapticEngines[key] = engine
-        let event = CHHapticEvent(eventType: .hapticContinuous, parameters: [CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity)], relativeTime: 0, duration: TimeInterval(rumble.durationMs) / 1000)
+        let event = CHHapticEvent(eventType: .hapticContinuous, parameters: [CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity)], relativeTime: 0, duration: TimeInterval(rumble.durationMilliseconds) / 1000)
         let player = try engine.makePlayer(with: CHHapticPattern(events: [event], parameters: []))
         try player.start(atTime: CHHapticTimeImmediate)
         hapticPlayers[key] = player
@@ -66,7 +67,7 @@ final class Gamepads: ObservableObject {
     }
 
     private func sendTouch() {
-        try? connection.sendGamepad(gamepadIndex: 0, axes: touchAxes, buttons: touchButtons)
+        try? connection.session.sendGamepad(robot: connection.robot, index: 0, axes: touchAxes, buttons: touchButtons)
     }
 
     private func send(_ gamepad: GCExtendedGamepad, index: Int) {
@@ -82,7 +83,7 @@ final class Gamepads: ObservableObject {
             gamepad.dpad.up, gamepad.dpad.down, gamepad.dpad.left, gamepad.dpad.right, gamepad.buttonHome,
         ]
         let buttons = standardButtons.map { Int32($0?.isPressed == true ? 1 : 0) }
-        try? connection.sendGamepad(gamepadIndex: UInt8(index), axes: axes, buttons: buttons)
+        try? connection.session.sendGamepad(robot: connection.robot, index: UInt8(index), axes: axes, buttons: buttons)
     }
 }
 
