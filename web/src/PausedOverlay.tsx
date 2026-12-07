@@ -1,5 +1,6 @@
+import { useState } from "react";
 import type { StreamStats } from "adamo-react";
-import { enterPlay } from "./play";
+import { enterPlay, isFullscreenOn, setFullscreenOn } from "./play";
 
 type PausedOverlayProps = {
   robot: string;
@@ -9,6 +10,11 @@ type PausedOverlayProps = {
 };
 
 export function PausedOverlay({ robot, isOnline, stats, onExit }: PausedOverlayProps) {
+  const [isFullscreen, setIsFullscreen] = useState(isFullscreenOn);
+  const toggleFullscreen = () => {
+    setFullscreenOn(!isFullscreen);
+    setIsFullscreen(!isFullscreen);
+  };
   const status = isOnline === undefined ? "Connecting…" : isOnline ? "Online" : "Offline";
   const statusColor =
     isOnline === undefined ? "bg-navy-400" : isOnline ? "bg-success" : "bg-danger";
@@ -28,6 +34,17 @@ export function PausedOverlay({ robot, isOnline, stats, onExit }: PausedOverlayP
             </span>
           )}
           <button
+            role="switch"
+            aria-checked={isFullscreen}
+            onClick={toggleFullscreen}
+            className="flex items-center gap-2 text-zinc-300 transition-colors hover:text-white"
+          >
+            Fullscreen
+            <span className={`flex h-5 w-9 items-center rounded-full p-0.5 transition-colors ${isFullscreen ? "bg-success" : "bg-white/20"}`}>
+              <span className={`h-4 w-4 rounded-full bg-white transition-transform ${isFullscreen ? "translate-x-4" : ""}`} />
+            </span>
+          </button>
+          <button
             onClick={onExit}
             className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-white transition-colors hover:border-white/20 hover:bg-white/[0.08]"
           >
@@ -42,7 +59,7 @@ export function PausedOverlay({ robot, isOnline, stats, onExit }: PausedOverlayP
         <span className="rounded-2xl border border-white/10 bg-navy-900/40 px-8 py-6 text-center backdrop-blur-md">
           <span className="mb-1 block font-serif text-2xl font-bold text-white">Click to play</span>
           <span className="block text-sm text-zinc-200">
-            Captures mouse and keyboard in fullscreen. Press Esc to release.
+            {isFullscreen ? "Captures mouse and keyboard in fullscreen." : "Captures mouse and keyboard in this window."} Press Esc to release.
           </span>
         </span>
       </button>

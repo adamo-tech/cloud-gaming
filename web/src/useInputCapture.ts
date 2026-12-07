@@ -1,11 +1,16 @@
 import { useEffect, useState } from "react";
 import { Reliability, usePublisher, useTimeSync } from "adamo-react";
 import { MouseTotals, controlKey, encodeMouseMessage } from "adamo/teleop";
+import { leavePlay } from "./play";
+import { PLAYER_ID } from "./playerId";
 
 const MOUSE_SEND_INTERVAL_MS = 2;
 const WHEEL_V120_PER_LINE = 40;
 const WHEEL_V120_PER_PIXEL = 1.2;
 const POINTER_MOVE_EVENT = "onpointerrawupdate" in window ? "pointerrawupdate" : "pointermove";
+
+const totals = new MouseTotals();
+const pressedCodes = new Set<string>();
 
 export function usePointerLocked(): boolean {
   const [isLocked, setIsLocked] = useState(() => document.pointerLockElement !== null);
@@ -17,17 +22,22 @@ export function usePointerLocked(): boolean {
   return isLocked;
 }
 
+export function useReleasedPointer(isReleased: boolean): void {
+  const isLocked = usePointerLocked();
+  useEffect(() => {
+    if (isReleased && isLocked) leavePlay();
+  }, [isReleased, isLocked]);
+}
+
 export function useInputCapture(org: string, robot: string): void {
   const timeSync = useTimeSync();
-  const keyboard = usePublisher(org ? controlKey(org, robot, "json/keyboard") : "", {
+  const keyboard = usePublisher(org ? controlKey(org, robot, `json/keyboard/${PLAYER_ID}`) : "", {
     reliability: Reliability.RELIABLE,
   });
-  const mouse = usePublisher(org ? controlKey(org, robot, "json/mouse") : "");
+  const mouse = usePublisher(org ? controlKey(org, robot, `json/mouse/${PLAYER_ID}`) : "");
 
   useEffect(() => {
     if (!keyboard || !mouse || !timeSync) return;
-    const totals = new MouseTotals();
-    const pressedCodes = new Set<string>();
     let sendTimer = 0;
     let lastMouseSend = 0;
 
@@ -81,13 +91,18 @@ export function useInputCapture(org: string, robot: string): void {
       scheduleMouse();
     };
 
-    const onLockChange = () => {
-      if (isCaptured()) return;
+    const releaseInput = () => {
       for (const code of pressedCodes) sendKey("", code, "up");
       pressedCodes.clear();
       totals.buttonMask = 0;
       sendMouse();
     };
+
+    const onLockChange = () => {
+      if (!isCaptured()) releaseInput();
+    };
+
+    releaseInput();
 
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);

@@ -15,7 +15,7 @@ pub fn stream_gamescope(
 ) -> Result<(), Box<dyn Error>> {
     gstreamer::init()?;
     let description = [
-        "pipewiresrc target-object=gamescope always-copy=true keepalive-time=100",
+        "pipewiresrc target-object=gamescope always-copy=true keepalive-time=100 stream-properties=\"props,media.type=Video,media.category=Capture,media.role=Screen\"",
         &format!("video/x-raw,format=BGRx,width={width},height={height}"),
         "appsink name=sink max-buffers=1 drop=true sync=false",
     ]

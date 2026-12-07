@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use adamo::{ControlMessage, Joy, Robot, Rumble};
 use inputtino::{DeviceDefinition, JoypadButton, JoypadStickPosition, XboxOneJoypad};
 
+use crate::players::{Players, ReleaseInput};
+
 const STANDARD_BUTTONS: [(usize, JoypadButton); 15] = [
     (0, JoypadButton::A),
     (1, JoypadButton::B),
@@ -28,8 +30,12 @@ const RUMBLE_REFRESH: Duration = Duration::from_millis(200);
 
 type ActiveRumbles = Arc<Mutex<HashMap<u8, Rumble>>>;
 
-pub fn forward_gamepads(robot: &Arc<RwLock<Robot>>) -> adamo::Result<()> {
-    let (joy_sender, joy_receiver) = mpsc::channel::<(u8, Joy)>();
+pub fn forward_gamepads(
+    robot: &Arc<RwLock<Robot>>,
+    players: Arc<Players>,
+) -> adamo::Result<ReleaseInput> {
+    let (joy_sender, joy_receiver) = mpsc::channel::<Option<(u8, Joy)>>();
+    let release_sender = joy_sender.clone();
     let thread_robot = robot.clone();
     std::thread::spawn(move || {
         let active_rumbles = ActiveRumbles::default();
@@ -37,11 +43,21 @@ pub fn forward_gamepads(robot: &Arc<RwLock<Robot>>) -> adamo::Result<()> {
         let mut last_refresh = Instant::now();
         loop {
             match joy_receiver.recv_timeout(RUMBLE_REFRESH) {
-                Ok((index, joy)) => {
+                Ok(Some((index, joy))) => {
                     let gamepad = gamepads
                         .entry(index)
                         .or_insert_with(|| create_gamepad(index, &thread_robot, &active_rumbles));
                     apply_joy(gamepad, &joy);
+                }
+                Ok(None) => {
+                    let neutral = Joy {
+                        axes: Vec::new(),
+                        buttons: Vec::new(),
+                        stamp: 0.0,
+                    };
+                    for gamepad in gamepads.values() {
+                        apply_joy(gamepad, &neutral);
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -54,7 +70,7 @@ pub fn forward_gamepads(robot: &Arc<RwLock<Robot>>) -> adamo::Result<()> {
             }
         }
     });
-    robot.read().unwrap().on_control("joy/**", move |sample| {
+    robot.read().unwrap().on_control("joy/*/*", move |sample| {
         let joy = match sample.message {
             ControlMessage::Joy(joy) => joy,
             ControlMessage::JoystickCommand(command) => Joy {
@@ -64,13 +80,15 @@ pub fn forward_gamepads(robot: &Arc<RwLock<Robot>>) -> adamo::Result<()> {
             },
             _ => return,
         };
-        let index = sample
-            .channel
-            .strip_prefix("joy/")
-            .and_then(|index| index.parse().ok())
-            .unwrap_or(0);
-        let _ = joy_sender.send((index, joy));
-    })
+        let index = sample.channel.split('/').nth(1).unwrap().parse().unwrap();
+        let Some(_active) = players.lock_if_active(&sample.channel) else {
+            return;
+        };
+        let _ = joy_sender.send(Some((index, joy)));
+    })?;
+    Ok(Box::new(move || {
+        let _ = release_sender.send(None);
+    }))
 }
 
 fn create_gamepad(

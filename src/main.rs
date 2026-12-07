@@ -4,6 +4,7 @@ mod emulator;
 mod gamepad;
 mod keyboard;
 mod mouse;
+mod players;
 
 use std::error::Error;
 use std::io::Write;
@@ -11,18 +12,17 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use adamo::p2p::P2pOptions;
-use adamo::{
-    AudioChannels, AudioOptions, ControlMessage, DirectOptions, Protocol, Robot, VideoOptions,
-};
+use adamo::{AudioChannels, AudioOptions, DirectOptions, Protocol, Robot, VideoOptions};
 use clap::Parser;
 
 const AUDIO_SINK: &str = "cloud_gaming_audio";
 const GAMESCOPE_INPUT_SOCKET: &str = "gamescope-0-ei";
+const GAME_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Parser)]
 struct Args {
@@ -69,16 +69,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..AudioOptions::default()
     };
     robot.attach_audio_gst("audio", &audio_source, &audio_options)?;
-    let displays = watch_displays(&robot, args.max_width, args.max_height)?;
     let emulator = emulator::Emulator::new();
-    keyboard::forward_keyboard(&robot, emulator.clone())?;
-    mouse::forward_mouse(&robot, emulator.clone(), args.mouse_smoothing_ms)?;
+    let players = Arc::new(players::Players::default());
+    let release_keyboard = keyboard::forward_keyboard(&robot, emulator.clone(), players.clone())?;
+    let release_mouse = mouse::forward_mouse(
+        &robot,
+        emulator.clone(),
+        args.mouse_smoothing_ms,
+        players.clone(),
+    )?;
     let robot = Arc::new(RwLock::new(robot));
-    gamepad::forward_gamepads(&robot)?;
+    let release_gamepads = gamepad::forward_gamepads(&robot, players.clone())?;
+    let displays = players::arbitrate_players(
+        &robot.read().unwrap(),
+        &args.name,
+        args.max_width,
+        args.max_height,
+        players,
+        vec![release_keyboard, release_mouse, release_gamepads],
+    )?;
 
     let mut size = displays.recv()?;
     loop {
-        let gamescope = Gamescope::start(&args, size)?;
+        let mut gamescope = Gamescope::start(&args, size)?;
         emulator.connect(&gamescope.input_socket)?;
         let track = {
             let mut robot = robot.write().unwrap();
@@ -87,7 +100,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         let cursor = cursor::CursorReader::connect(&gamescope.x_display, size.0, size.1)?;
         capture::stream_gamescope(track, cursor, size.0, size.1, args.fps)?;
-        size = run_until_resized(&robot.read().unwrap(), &displays, size)?;
+        size = run_until_resized(&robot.read().unwrap(), &displays, size, &mut gamescope)?;
         gamescope.stop()?;
     }
 }
@@ -96,13 +109,16 @@ fn run_until_resized(
     robot: &Robot,
     displays: &Receiver<(u32, u32)>,
     size: (u32, u32),
+    gamescope: &mut Gamescope,
 ) -> Result<(u32, u32), Box<dyn Error>> {
     std::thread::scope(|scope| -> Result<(u32, u32), Box<dyn Error>> {
         let run = scope.spawn(|| robot.run());
         let new_size = loop {
-            let display = displays.recv()?;
-            if display != size {
-                break display;
+            match displays.recv_timeout(GAME_POLL_INTERVAL) {
+                Ok(display) if display != size => break display,
+                Err(RecvTimeoutError::Timeout) if gamescope.process.try_wait()?.is_some() => break displays.recv()?,
+                Err(RecvTimeoutError::Disconnected) => return Err(RecvTimeoutError::Disconnected.into()),
+                _ => {}
             }
         };
         robot.stop()?;
@@ -130,28 +146,6 @@ fn start_audio_sink() -> Result<(), Box<dyn Error>> {
         .args(["set-default-sink", AUDIO_SINK])
         .status()?;
     Ok(())
-}
-
-fn watch_displays(
-    robot: &Robot,
-    max_width: u32,
-    max_height: u32,
-) -> adamo::Result<Receiver<(u32, u32)>> {
-    let (sender, receiver) = mpsc::channel();
-    robot.on_control("json/display", move |sample| {
-        if let ControlMessage::Raw(display) = sample.message {
-            let (width, height) = (
-                display["width"].as_f64().unwrap(),
-                display["height"].as_f64().unwrap(),
-            );
-            let scale = (f64::from(max_width) / width)
-                .min(f64::from(max_height) / height)
-                .min(1.0);
-            let even = |size: f64| (size * scale) as u32 & !1;
-            let _ = sender.send((even(width), even(height)));
-        }
-    })?;
-    Ok(receiver)
 }
 
 impl Gamescope {

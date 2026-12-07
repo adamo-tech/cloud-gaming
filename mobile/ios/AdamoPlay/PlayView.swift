@@ -26,7 +26,7 @@ struct PlayView: View {
                 .contentShape(Rectangle())
                 .ignoresSafeArea()
                 .onLongPressGesture(minimumDuration: 0.6) { isMenuOpen = true }
-            if showsTouchControls && !isMenuOpen {
+            if showsTouchControls && !isMenuOpen && stream.isActive == true {
                 if let tabletopFold {
                     TouchController(gamepads: gamepads, isStacked: true)
                         .padding(.top, tabletopFold.maxY)
@@ -60,6 +60,9 @@ struct PlayView: View {
             }
             if isMenuOpen {
                 menu
+            }
+            if stream.isActive == false {
+                playerCard
             }
             if let error = stream.error {
                 errorCard(error)
@@ -127,6 +130,27 @@ struct PlayView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private var playerCard: some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 16) {
+                Text(stream.hasPlayed ? "Someone else took control" : "Someone is already playing").font(.display(24)).foregroundStyle(Color.foreground)
+                Text(stream.hasPlayed ? "Your stream stopped because another player took over." : "Close the other player, or take over to play here.").font(.system(size: 14)).foregroundStyle(Color.muted)
+                HStack(spacing: 12) {
+                    Button("Back", action: onExit)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.foreground)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Button("Take over", action: stream.takeOver).buttonStyle(PrimaryButtonStyle())
+                }
+            }
+            .padding(24)
+            .frame(width: 380)
+            .glass(cornerRadius: 22)
+        }
     }
 
     private func errorCard(_ error: String) -> some View {
