@@ -11,6 +11,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.compose.runtime.mutableStateOf
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import uniffi.adamo_play.Connection
 import uniffi.adamo_play.PlayException
 import uniffi.adamo_play.VideoFormat
@@ -27,6 +28,7 @@ class GameStream(private val connection: Connection, private val gamepads: Gamep
     val latencyMs = mutableStateOf(0)
     val isActive = mutableStateOf<Boolean?>(null)
     val hasPlayed = mutableStateOf(false)
+    private val isTakeoverRequested = AtomicBoolean(false)
     @Volatile private var isRunning = true
     @Volatile private var videoSurface: Surface? = null
     private var videoThread: Thread? = null
@@ -49,7 +51,7 @@ class GameStream(private val connection: Connection, private val gamepads: Gamep
     }
 
     fun takeOver() {
-        connection.sendHeartbeat(true)
+        isTakeoverRequested.set(true)
     }
 
     fun close() {
@@ -144,8 +146,9 @@ class GameStream(private val connection: Connection, private val gamepads: Gamep
     private fun arbitratePlayers() {
         var nextHeartbeatNs = System.nanoTime()
         while (isRunning) {
-            if (System.nanoTime() >= nextHeartbeatNs) {
-                connection.sendHeartbeat(false)
+            val isTakeover = isTakeoverRequested.getAndSet(false)
+            if (isTakeover || System.nanoTime() >= nextHeartbeatNs) {
+                connection.sendHeartbeat(isTakeover)
                 nextHeartbeatNs = System.nanoTime() + HEARTBEAT_INTERVAL_NS
             }
             connection.receiveIsActive(RECEIVE_TIMEOUT_MS)?.let {

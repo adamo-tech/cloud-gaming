@@ -1,20 +1,19 @@
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import {
   AdamoProvider,
   AudioStream,
   GamepadController,
-  Reliability,
   Stream,
   useOrg,
-  usePublisher,
   useRobotOnline,
   useSession,
   useSubscription,
   type StreamStats,
 } from "adamo-react";
 import type { StreamPlayerHandle } from "adamo/media";
-import { controlKey, decodeRumbleMessage, playRumble, rumbleKey } from "adamo/teleop";
+import { announceControl, decodeRumbleMessage, playRumble, rumbleKey } from "adamo/teleop";
 import { PausedOverlay } from "./PausedOverlay";
+import { PLAYER_CONTROLLER, PLAYER_ID } from "./playerId";
 import { useInputCapture, usePointerLocked } from "./useInputCapture";
 
 const GAMEPAD_INDICES = [0, 1, 2, 3];
@@ -25,43 +24,18 @@ type PlayerProps = {
   robot: string;
   audioSession?: ComponentProps<typeof AdamoProvider>["session"];
   isReconnecting: boolean;
-  onConnectionChange: (isOpen: boolean) => void;
   onExit: () => void;
 };
 
-export function Player({ robot, audioSession, isReconnecting, onConnectionChange, onExit }: PlayerProps) {
+export function Player({ robot, audioSession, isReconnecting, onExit }: PlayerProps) {
   const org = useOrg() ?? "";
+  const session = useSession();
   const isOnline = useRobotOnline(robot);
   const isLocked = usePointerLocked();
   const [stats, setStats] = useState<StreamStats | null>(null);
-  const session = useSession();
-  const hasOpened = useRef(false);
   const [audioRestartCount, setAudioRestartCount] = useState(0);
   const [videoPlayer, setVideoPlayer] = useState<StreamPlayerHandle | null>(null);
   const [isConnectionWeak, setIsConnectionWeak] = useState(false);
-  const display = usePublisher(org ? controlKey(org, robot, "json/display") : "", {
-    reliability: Reliability.RELIABLE,
-  });
-
-  useEffect(() => {
-    if (!display) return;
-    const width = Math.round(Math.max(screen.width, screen.height) * devicePixelRatio);
-    const height = Math.round(Math.min(screen.width, screen.height) * devicePixelRatio);
-    const message = new TextEncoder().encode(JSON.stringify({ width, height }));
-    void display.put(message);
-    const interval = setInterval(() => void display.put(message), 1000);
-    return () => clearInterval(interval);
-  }, [display]);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const isOpen = session !== null && !session.isClosed?.();
-      hasOpened.current ||= isOpen;
-      if (!hasOpened.current) return;
-      onConnectionChange(isOpen);
-    }, 250);
-    return () => clearInterval(interval);
-  }, [session]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -70,6 +44,19 @@ export function Player({ robot, audioSession, isReconnecting, onConnectionChange
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, []);
+
+  useEffect(() => {
+    if (!session || !org) return;
+    const token = announceControl(session, org, robot, PLAYER_CONTROLLER, PLAYER_ID);
+    return () => void token.then((liveToken) => liveToken.undeclare()).catch(() => {});
+  }, [session, org, robot]);
+
+  useEffect(() => {
+    if (!videoPlayer) return;
+    videoPlayer.setReceiverAbrEnabled(true);
+    videoPlayer.setFeedbackControlOwner({ controller: PLAYER_CONTROLLER, sessionId: PLAYER_ID });
+    return () => videoPlayer.setFeedbackControlOwner(null);
+  }, [videoPlayer]);
 
   useEffect(() => {
     if (!videoPlayer) return;
@@ -111,7 +98,7 @@ export function Player({ robot, audioSession, isReconnecting, onConnectionChange
         GAMEPAD_INDICES.map((index) => (
           <GamepadController
             key={index}
-            topic={`joy/${index}`}
+            topic={`joy/${index}/${PLAYER_ID}`}
             config={{ org, robotName: robot, deviceId: index, serializationFormat: "msgpack" }}
           />
         ))}

@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use adamo::video_receive_session::AccessUnitReceiver;
 use adamo::{
-    AudioReceiveOptions, AudioReceiver, Joy, Priority, PublishOptions, Rumble, Session, Subscriber,
+    AudioReceiveOptions, AudioReceiver, Joy, LivelinessToken, Priority, PublishOptions, Rumble,
+    Session, Subscriber,
 };
 
 uniffi::setup_scaffolding!();
@@ -49,6 +50,7 @@ pub fn h264_length_prefixed(access_unit: Vec<u8>) -> Vec<u8> {
 
 const VIDEO_TRACK: &str = "screen";
 const AUDIO_TRACK: &str = "audio";
+const PLAYER_CONTROLLER: &str = "player";
 
 static PLAYER_ID: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
@@ -97,8 +99,10 @@ pub struct Connection {
     audio: AudioReceiver,
     rumbles: Subscriber<'static>,
     players: Subscriber<'static>,
-    display: String,
+    screen_width: u32,
+    screen_height: u32,
     is_active: AtomicBool,
+    control: Mutex<Option<LivelinessToken<'static>>>,
 }
 
 #[uniffi::export]
@@ -207,27 +211,23 @@ impl Connection {
             compression: false,
         };
         Ok(self.session.put(
-            &format!("{}/control/joy/{gamepad_index}", self.robot),
+            &format!("{}/control/joy/{gamepad_index}/{}", self.robot, *PLAYER_ID),
             &payload,
             options,
         )?)
     }
 
     pub fn send_heartbeat(&self, is_takeover: bool) -> Result<(), PlayError> {
-        let heartbeat = serde_json::json!({"id": *PLAYER_ID, "takeover": is_takeover});
-        self.session.put(
-            &format!("{}/control/json/player", self.robot),
+        let heartbeat = serde_json::json!({
+            "takeover": is_takeover,
+            "width": self.screen_width,
+            "height": self.screen_height,
+        });
+        Ok(self.session.put(
+            &format!("{}/control/json/player/{}", self.robot, *PLAYER_ID),
             heartbeat.to_string().as_bytes(),
             PublishOptions::default(),
-        )?;
-        if self.is_active.load(Ordering::Relaxed) {
-            self.session.put(
-                &format!("{}/control/json/display", self.robot),
-                self.display.as_bytes(),
-                PublishOptions::default(),
-            )?;
-        }
-        Ok(())
+        )?)
     }
 
     pub fn receive_is_active(&self, timeout_ms: u32) -> Result<Option<bool>, PlayError> {
@@ -239,7 +239,17 @@ impl Connection {
         let is_active = sample.payload[..] == *PLAYER_ID.as_bytes();
         let was_active = self.is_active.swap(is_active, Ordering::Relaxed);
         if is_active && !was_active {
+            *self.control.lock().unwrap() =
+                Some(self.session.announce_control(&self.robot, PLAYER_CONTROLLER, &PLAYER_ID)?);
+            self.video
+                .lock()
+                .unwrap()
+                .set_feedback_control_owner(Some((PLAYER_CONTROLLER, &PLAYER_ID)))?;
             self.request_keyframe()?;
+        }
+        if was_active && !is_active {
+            self.video.lock().unwrap().set_feedback_control_owner(None)?;
+            *self.control.lock().unwrap() = None;
         }
         Ok(Some(is_active))
     }
@@ -261,7 +271,6 @@ impl Connection {
         )?;
         let rumbles = session.subscribe_owned(&format!("{robot}/feedback/gamepad/rumble"))?;
         let players = session.subscribe_owned(&format!("{robot}/feedback/player"))?;
-        let display = serde_json::json!({"width": screen_width, "height": screen_height});
         Ok(Arc::new(Self {
             session,
             robot,
@@ -269,8 +278,10 @@ impl Connection {
             audio,
             rumbles,
             players,
-            display: display.to_string(),
+            screen_width,
+            screen_height,
             is_active: AtomicBool::new(false),
+            control: Mutex::new(None),
         }))
     }
 }

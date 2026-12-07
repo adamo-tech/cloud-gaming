@@ -10,6 +10,7 @@ import { Player } from "./Player";
 import { ReconnectingOverlay } from "./ReconnectingOverlay";
 import { SinglePlayerGate } from "./SinglePlayerGate";
 import { enterPlay, leavePlay } from "./play";
+import { useReleasedPointer } from "./useInputCapture";
 
 const FIELD_CLASS =
   "w-full rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2.5 text-sm text-white placeholder:text-navy-400 focus:border-white/20 focus:outline-none";
@@ -21,8 +22,12 @@ function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-function isFatal(reason: unknown): boolean {
-  return reason instanceof Error && (reason.name === "WebTransportTicketDeniedError" || reason.message.startsWith("Could not verify the robot"));
+function isTicketDenied(reason: unknown): boolean {
+  return reason instanceof Error && reason.name === "WebTransportTicketDeniedError";
+}
+
+function isUnverified(reason: unknown): boolean {
+  return reason instanceof Error && reason.message.startsWith("Could not verify the robot");
 }
 
 function createRuntime(): Promise<NativeRuntimeLike> {
@@ -47,6 +52,10 @@ export function App() {
   const [reconnectStartTime, setReconnectStartTime] = useState<number | null>(null);
   const [relayAttemptCount, setRelayAttemptCount] = useState(0);
   const hasConnected = useRef(false);
+  const hasProviderConnected = useRef(false);
+  const remountTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  useReleasedPointer(error !== null);
 
   useEffect(() => {
     if (reconnectStartTime === null || !connection) return;
@@ -67,7 +76,7 @@ export function App() {
           },
           (reason) => {
             isAttempting = false;
-            if (!controller.signal.aborted && isFatal(reason)) setError(errorMessage(reason));
+            if (!controller.signal.aborted && isUnverified(reason)) setError(errorMessage(reason));
           },
         );
     }, 1000);
@@ -78,7 +87,7 @@ export function App() {
   }, [reconnectStartTime, connection]);
 
   useEffect(() => {
-    if (error === null || connection) return;
+    if (error === null || connection || relayConnection) return;
     const controller = new AbortController();
     let isAttempting = false;
     const interval = setInterval(() => {
@@ -92,12 +101,31 @@ export function App() {
       clearInterval(interval);
       controller.abort();
     };
-  }, [error, connection]);
+  }, [error, connection, relayConnection]);
 
   const connectionChanged = (isOpen: boolean) => {
     hasConnected.current = true;
+    if (isOpen && !hasProviderConnected.current) {
+      hasProviderConnected.current = true;
+      cancelRemount();
+    }
     setReconnectStartTime((time) => (isOpen ? null : (time ?? Date.now())));
     if (isOpen) setError(null);
+  };
+
+  const cancelRemount = () => {
+    clearTimeout(remountTimer.current);
+    remountTimer.current = undefined;
+  };
+
+  const relayOpenFailed = (reason: unknown) => {
+    if (!hasConnected.current) setError(errorMessage(reason));
+    if (hasProviderConnected.current && !isTicketDenied(reason)) return;
+    remountTimer.current ??= setTimeout(() => {
+      remountTimer.current = undefined;
+      hasProviderConnected.current = false;
+      setRelayAttemptCount((count) => count + 1);
+    }, 1000);
   };
 
   const connect = (signal?: AbortSignal): Promise<void> => {
@@ -149,7 +177,9 @@ export function App() {
     setRelayConnection(null);
     setError(null);
     setReconnectStartTime(null);
+    cancelRemount();
     hasConnected.current = false;
+    hasProviderConnected.current = false;
   };
 
   if (!isConnecting) {
@@ -205,16 +235,13 @@ export function App() {
           nativeRuntime={relayConnection.runtime}
           p2p
           p2pRobotId={relayConnection.hostName}
-          onSessionOpenFailed={(reason) => {
-            if (hasConnected.current && reason instanceof Error && reason.name === "WebTransportTicketDeniedError") setTimeout(() => setRelayAttemptCount((count) => count + 1), 1000);
-            else if (isFatal(reason) || !hasConnected.current) setError(errorMessage(reason));
-          }}
+          nativeControlSession
+          onSessionOpenFailed={relayOpenFailed}
         >
-          <SinglePlayerGate robot={relayConnection.hostName} onExit={exit}>
+          <SinglePlayerGate robot={relayConnection.hostName} onConnectionChange={connectionChanged} onExit={exit}>
             <Player
               robot={relayConnection.hostName}
               isReconnecting={reconnectStartTime !== null}
-              onConnectionChange={connectionChanged}
               onExit={exit}
             />
           </SinglePlayerGate>
@@ -225,12 +252,11 @@ export function App() {
           ctrlSession={connection.session}
           org={connection.organization}
         >
-          <SinglePlayerGate robot={connection.robot} onExit={exit}>
+          <SinglePlayerGate robot={connection.robot} onConnectionChange={connectionChanged} onExit={exit}>
             <Player
               robot={connection.robot}
               audioSession={connection.ctrlSession}
               isReconnecting={reconnectStartTime !== null}
-              onConnectionChange={connectionChanged}
               onExit={exit}
             />
           </SinglePlayerGate>

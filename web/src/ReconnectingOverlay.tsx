@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { usePointerLocked } from "./useInputCapture";
 
 type ReconnectingOverlayProps = {
   startTime: number;
@@ -7,6 +8,7 @@ type ReconnectingOverlayProps = {
 
 export function ReconnectingOverlay({ startTime, onExit }: ReconnectingOverlayProps) {
   const [now, setNow] = useState(Date.now);
+  const isLocked = usePointerLocked();
   useEffect(() => {
     const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
@@ -19,6 +21,7 @@ export function ReconnectingOverlay({ startTime, onExit }: ReconnectingOverlayPr
         <p className="mb-6 text-sm text-zinc-200">
           Retrying… <span className="font-mono">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>
         </p>
+        {isLocked && <p className="mb-6 text-sm text-zinc-200">Press Esc to release the mouse.</p>}
         <button
           onClick={onExit}
           className="w-full rounded-lg bg-white/[0.1] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-white/[0.15]"

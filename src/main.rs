@@ -4,6 +4,7 @@ mod emulator;
 mod gamepad;
 mod keyboard;
 mod mouse;
+mod players;
 
 use std::error::Error;
 use std::io::Write;
@@ -11,21 +12,17 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use adamo::p2p::P2pOptions;
-use adamo::{
-    AudioChannels, AudioOptions, ControlMessage, DirectOptions, Protocol, PublisherOptions, Robot,
-    VideoOptions,
-};
+use adamo::{AudioChannels, AudioOptions, DirectOptions, Protocol, Robot, VideoOptions};
 use clap::Parser;
 
 const AUDIO_SINK: &str = "cloud_gaming_audio";
 const GAMESCOPE_INPUT_SOCKET: &str = "gamescope-0-ei";
-const PLAYER_TIMEOUT: Duration = Duration::from_millis(1500);
-const GAME_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const GAME_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Parser)]
 struct Args {
@@ -72,13 +69,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..AudioOptions::default()
     };
     robot.attach_audio_gst("audio", &audio_source, &audio_options)?;
-    let displays = watch_displays(&robot, args.max_width, args.max_height)?;
     let emulator = emulator::Emulator::new();
-    keyboard::forward_keyboard(&robot, emulator.clone())?;
-    mouse::forward_mouse(&robot, emulator.clone(), args.mouse_smoothing_ms)?;
-    arbitrate_players(&robot, &args.name)?;
+    let players = Arc::new(players::Players::default());
+    let release_keyboard = keyboard::forward_keyboard(&robot, emulator.clone(), players.clone())?;
+    let release_mouse = mouse::forward_mouse(
+        &robot,
+        emulator.clone(),
+        args.mouse_smoothing_ms,
+        players.clone(),
+    )?;
     let robot = Arc::new(RwLock::new(robot));
-    gamepad::forward_gamepads(&robot)?;
+    let release_gamepads = gamepad::forward_gamepads(&robot, players.clone())?;
+    let displays = players::arbitrate_players(
+        &robot.read().unwrap(),
+        &args.name,
+        args.max_width,
+        args.max_height,
+        players,
+        vec![release_keyboard, release_mouse, release_gamepads],
+    )?;
 
     let mut size = displays.recv()?;
     loop {
@@ -107,7 +116,7 @@ fn run_until_resized(
         let new_size = loop {
             match displays.recv_timeout(GAME_POLL_INTERVAL) {
                 Ok(display) if display != size => break display,
-                Err(RecvTimeoutError::Timeout) if gamescope.process.try_wait()?.is_some() => break size,
+                Err(RecvTimeoutError::Timeout) if gamescope.process.try_wait()?.is_some() => break displays.recv()?,
                 Err(RecvTimeoutError::Disconnected) => return Err(RecvTimeoutError::Disconnected.into()),
                 _ => {}
             }
@@ -115,30 +124,6 @@ fn run_until_resized(
         robot.stop()?;
         run.join().unwrap()?;
         Ok(new_size)
-    })
-}
-
-fn arbitrate_players(robot: &Robot, name: &str) -> adamo::Result<()> {
-    let options = PublisherOptions {
-        reliable: true,
-        compression: false,
-        ..PublisherOptions::default()
-    };
-    let publisher = robot.publisher(&format!("{name}/feedback/player"), options)?;
-    let active_player = Mutex::new((String::new(), Instant::now()));
-    robot.on_control("json/player", move |sample| {
-        if let ControlMessage::Raw(message) = sample.message {
-            let id = message["id"].as_str().unwrap();
-            let mut active_player = active_player.lock().unwrap();
-            if message["takeover"] == true
-                || active_player.0.is_empty()
-                || active_player.0 == id
-                || active_player.1.elapsed() > PLAYER_TIMEOUT
-            {
-                *active_player = (id.to_owned(), Instant::now());
-            }
-            let _ = publisher.put(active_player.0.as_bytes());
-        }
     })
 }
 
@@ -161,28 +146,6 @@ fn start_audio_sink() -> Result<(), Box<dyn Error>> {
         .args(["set-default-sink", AUDIO_SINK])
         .status()?;
     Ok(())
-}
-
-fn watch_displays(
-    robot: &Robot,
-    max_width: u32,
-    max_height: u32,
-) -> adamo::Result<Receiver<(u32, u32)>> {
-    let (sender, receiver) = mpsc::channel();
-    robot.on_control("json/display", move |sample| {
-        if let ControlMessage::Raw(display) = sample.message {
-            let (width, height) = (
-                display["width"].as_f64().unwrap(),
-                display["height"].as_f64().unwrap(),
-            );
-            let scale = (f64::from(max_width) / width)
-                .min(f64::from(max_height) / height)
-                .min(1.0);
-            let even = |size: f64| (size * scale) as u32 & !1;
-            let _ = sender.send((even(width), even(height)));
-        }
-    })?;
-    Ok(receiver)
 }
 
 impl Gamescope {

@@ -5,6 +5,6 @@ import wasm from "vite-plugin-wasm";
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), wasm()],
-  server: { port: 5180 },
+  server: { port: 5179 },
   build: { target: "esnext" },
 });

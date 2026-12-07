@@ -4,6 +4,7 @@ use std::time::Duration;
 use adamo::{ControlMessage, Mouse, Robot};
 
 use crate::emulator::Emulator;
+use crate::players::{Players, ReleaseInput};
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
@@ -24,14 +25,20 @@ pub fn forward_mouse(
     robot: &Robot,
     emulator: Arc<Emulator>,
     smoothing_ms: f32,
-) -> adamo::Result<()> {
+    players: Arc<Players>,
+) -> adamo::Result<ReleaseInput> {
     let pending_motion = Arc::new(Mutex::new((0.0f32, 0.0f32)));
     if smoothing_ms > 0.0 {
         spawn_smoothing(emulator.clone(), pending_motion.clone(), smoothing_ms);
     }
-    let last_mouse = Mutex::new(None::<Mouse>);
-    robot.on_control("json/mouse", move |sample| {
+    let last_mouse = Arc::new(Mutex::new(None::<Mouse>));
+    let held_mouse = last_mouse.clone();
+    let release_emulator = emulator.clone();
+    robot.on_control("json/mouse/*", move |sample| {
         let ControlMessage::Mouse(mouse) = sample.message else {
+            return;
+        };
+        let Some(_active) = players.lock_if_active(&sample.channel) else {
             return;
         };
         let mut last_mouse = last_mouse.lock().unwrap();
@@ -68,7 +75,16 @@ pub fn forward_mouse(
             emulator.scroll(wheel.0 as i32, wheel.1 as i32);
         }
         *last_mouse = Some(mouse);
-    })
+    })?;
+    Ok(Box::new(move || {
+        if let Some(mouse) = held_mouse.lock().unwrap().take() {
+            for (bit, button) in BROWSER_BUTTONS {
+                if mouse.button_mask & bit != 0 {
+                    release_emulator.press_button(button, false);
+                }
+            }
+        }
+    }))
 }
 
 fn spawn_smoothing(
